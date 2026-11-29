@@ -1,0 +1,6 @@
+/result*
+/bin/
+/infra/node_modules/
+/infra/cdk.out/
+/infra/outputs.json
+/.local/

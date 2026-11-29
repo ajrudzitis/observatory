@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Satellite link availability, latency, and outage history.">
+  <title>Observatory · Satellite link monitor</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./dashboard.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="./" aria-label="Observatory home"><span class="brand-mark" aria-hidden="true"></span>Observatory</a>
+      <div class="top-actions">
+        <span class="clock" id="clock"></span>
+        <button class="button secondary" id="mode" type="button">View demo</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero" aria-labelledby="title">
+      <canvas id="globe" aria-hidden="true"></canvas>
+      <div class="hero-copy">
+        <p class="eyebrow">SATELLITE TELEMETRY</p>
+        <h1 id="title">Link observatory</h1>
+        <p class="intro">Availability and round-trip latency from the on-premises probe to the cloud listener.</p>
+        <div class="live-line">
+          <span class="pill" id="status" data-tone="unknown"><i></i><span>Checking link</span></span>
+          <span id="status-detail" role="status">Waiting for telemetry</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="overview" aria-labelledby="overview-title">
+      <div class="section-head">
+        <div>
+          <h2 id="overview-title">Link performance</h2>
+          <p id="range-caption">Last 24 hours · UTC</p>
+        </div>
+        <div class="ranges" role="group" aria-label="History range">
+          <button type="button" data-hours="1" aria-pressed="false">1H</button>
+          <button type="button" data-hours="6" aria-pressed="false">6H</button>
+          <button type="button" data-hours="24" aria-pressed="true">24H</button>
+          <button type="button" data-hours="168" aria-pressed="false">7D</button>
+        </div>
+      </div>
+      <dl class="metrics">
+        <div><dt>Availability</dt><dd id="availability">—</dd><p>Successful probes</p></div>
+        <div><dt>Median latency</dt><dd id="median">—</dd><p>Typical round trip</p></div>
+        <div><dt>P95 latency</dt><dd id="p95">—</dd><p>95% of replies within this time</p></div>
+        <div><dt>Coverage</dt><dd id="coverage">—</dd><p id="coverage-detail">Seconds observed</p></div>
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="timeline-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="timeline-title">Latency over time</h2>
+          <p id="chart-description">Hover, tap, or use the arrow keys to inspect each interval.</p>
+        </div>
+        <div class="legend" aria-label="Chart legend">
+          <span><i class="swatch good"></i>Median RTT</span>
+          <span><i class="swatch bad"></i>Probe failures</span>
+          <span><i class="swatch unknown"></i>Missing samples</span>
+        </div>
+      </div>
+      <div class="chart-wrap" id="chart-wrap">
+        <canvas id="chart" tabindex="0" role="img" aria-label="Latency and probe results by time" aria-describedby="chart-description"></canvas>
+        <div class="chart-detail" id="chart-detail" hidden></div>
+      </div>
+      <div class="panel-foot">
+        <p id="history-detail" role="status">Loading probe history…</p>
+        <button class="button text-button" id="refresh" type="button">Refresh</button>
+      </div>
+    </section>
+
+    <section class="panel incidents" aria-labelledby="incident-title">
+      <div class="panel-head">
+        <div><h2 id="incident-title">Recent interruptions</h2><p>Runs of consecutive failed probes</p></div>
+        <span id="incident-count"></span>
+      </div>
+      <div id="incidents"></div>
+    </section>
+  </main>
+  <footer class="shell footer"><span>Observatory</span><span>One probe per second · All times UTC</span></footer>
+</body>
+</html>
