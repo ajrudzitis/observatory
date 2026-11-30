@@ -93,22 +93,89 @@ Use a delegated public Route 53 hosted zone in your deployment account, and run 
 
    Check that the dashboard shows a fresh listener heartbeat before starting the Pi. When replacing the AMI, use the new ID with the same stack and context. CDK retains the Elastic IP and S3 telemetry bucket during instance replacement.
 
-5. Build the agent on 64-bit NixOS with `nix build .#agent`, or cross-compile from the dev shell.
+5. [Install the agent on the on-premises NixOS host](#install-the-agent-on-nixos).
 
-   ```sh
-   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' \
-     -o bin/observatory-agent ./cmd/agent
-   ```
+## Install the agent on NixOS
 
-   For 32-bit Raspberry Pi OS use `GOARCH=arm GOARM=7`, or `GOARM=6` for a Pi 1 or original Zero. Copy the binary, `ca.pem`, and `token` to the Pi. Set the token file to mode 0600, use a persistent writable state directory, and route the Pi's egress through the satellite link.
+The example uses a 64-bit Raspberry Pi running NixOS. Merge it into the host's `flake.nix`, keeping the host's existing nixpkgs input and hardware configuration. Replace the Git URL once the repository is available, and set the endpoint to the CDK `ProbeEndpoint` output. The host's `flake.lock` pins the Observatory Git revision, and Nix builds the agent package for the host architecture. [Nix flake references](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-flake.html)
 
-   ```sh
-   observatory-agent --endpoint probe.monitor.example.com:8443 \
-     --ca-file /path/to/ca.pem --token-file /path/to/token \
-     --state-dir /var/lib/observatory
-   ```
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    observatory.url = "git+https://git.example.com/you/observatory.git";
+  };
 
-   The agent accepts SIGTERM, saves its current minute on graceful exit, and can resume uploads using the same state directory.
+  outputs = { nixpkgs, observatory, ... }: {
+    nixosConfigurations.pi = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        ({ pkgs, ... }:
+          let
+            agent = observatory.packages.${pkgs.stdenv.hostPlatform.system}.agent;
+          in {
+            systemd.services.observatory-agent = {
+              description = "Observatory satellite link probe";
+              wantedBy = [ "multi-user.target" ];
+              wants = [ "network-online.target" ];
+              after = [ "network-online.target" ];
+
+              serviceConfig = {
+                ExecStart =
+                  "${agent}/bin/observatory-agent --endpoint probe.monitor.example.com:8443 "
+                  + "--ca-file /etc/observatory/ca.pem --token-file %d/token "
+                  + "--state-dir /var/lib/observatory";
+                LoadCredential = "token:/etc/observatory/token";
+                DynamicUser = true;
+                StateDirectory = "observatory";
+                StateDirectoryMode = "0700";
+                Restart = "always";
+                RestartSec = "2s";
+              };
+            };
+          })
+      ];
+    };
+  };
+}
+```
+
+Copy `ca.pem` and `token` from the deployment credentials to a directory outside the host's configuration repo, then install them with these permissions. Systemd passes the root-only token to the agent as a service credential and creates `/var/lib/observatory` for pending reports. The reports survive service restarts and reboots. [systemd service credentials and directories](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+```sh
+sudo install -d -m 0755 /etc/observatory
+sudo install -o root -g root -m 0644 /path/to/credentials/ca.pem /etc/observatory/ca.pem
+sudo install -o root -g root -m 0600 /path/to/credentials/token /etc/observatory/token
+```
+
+Run these commands from the host's NixOS config directory. Replace `pi` with your `nixosConfigurations` entry if it has a different name. The agent starts on switch and at boot. Route the host's egress through the satellite link.
+
+```sh
+nix flake lock
+sudo nixos-rebuild switch --flake .#pi
+sudo journalctl -u observatory-agent.service -f
+```
+
+To update the agent, run `nix flake update observatory` and repeat the rebuild.
+
+### Run the agent manually
+
+Use `nix build .#agent` on 64-bit NixOS or cross-compile from the dev shell.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' \
+  -o bin/observatory-agent ./cmd/agent
+```
+
+For 32-bit Raspberry Pi OS use `GOARCH=arm GOARM=7`, or `GOARM=6` for a Pi 1 or original Zero. Copy the binary, `ca.pem`, and `token` to the Pi. Set the token file to mode 0600 and use a persistent writable state directory.
+
+```sh
+observatory-agent --endpoint probe.monitor.example.com:8443 \
+  --ca-file /path/to/ca.pem --token-file /path/to/token \
+  --state-dir /var/lib/observatory
+```
+
+The agent accepts SIGTERM, saves its current minute on graceful exit, and resumes uploads using the same state directory.
 
 ## Telemetry format
 
