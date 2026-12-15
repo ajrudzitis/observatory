@@ -46,6 +46,8 @@ Use one server on port 8080 at a time. The first history file appears when the a
 
 Use a delegated public Route 53 hosted zone in your deployment account, and run the commands in the Nix dev shell. With `ZONE_NAME=monitor.example.com`, the dashboard is at `https://monitor.example.com` and the listener is at `probe.monitor.example.com:8443`. Build the AMI on x86-64 Linux. It uses the same NixOS Amazon image module as the appliances in `../infra-pantry`.
 
+From the Observatory repo root, run `nix develop` to enter the shell with the AWS CLI, CDK CLI, Node.js, and npm.
+
 1. Set your AWS profile, Region, hosted zone, and a name for the listener's SSM parameter.
 
    ```sh
@@ -85,11 +87,14 @@ Use a delegated public Route 53 hosted zone in your deployment account, and run 
    ```sh
    cd infra
    npm ci
+   cdk --version
    cdk bootstrap -c ami="$AMI_ID" -c zoneName="$ZONE_NAME" \
      -c hostedZoneId="$HOSTED_ZONE_ID" -c secretParameter="$SECRET_PARAMETER"
    cdk deploy --all -c ami="$AMI_ID" -c zoneName="$ZONE_NAME" \
      -c hostedZoneId="$HOSTED_ZONE_ID" -c secretParameter="$SECRET_PARAMETER"
    ```
+
+   The dev shell provides the bundled AWS CDK CLI, including its bootstrap template. If you opened the shell before updating Observatory, re-enter it with `nix develop` from the repo root. To run the CLI through npm, use `npm exec --yes --package=aws-cdk@2.1135.0 -- cdk` in place of `cdk` in the commands above. [npm exec reference](https://docs.npmjs.com/cli/v11/commands/npm-exec/)
 
    Check that the dashboard shows a fresh listener heartbeat before starting the Pi. When replacing the AMI, use the new ID with the same stack and context. CDK retains the Elastic IP and S3 telemetry bucket during instance replacement.
 
@@ -97,48 +102,39 @@ Use a delegated public Route 53 hosted zone in your deployment account, and run 
 
 ## Install the agent on NixOS
 
-The example uses a 64-bit Raspberry Pi running NixOS. Merge it into the host's `flake.nix`, keeping the host's existing nixpkgs input and hardware configuration. Replace the Git URL once the repository is available, and set the endpoint to the CDK `ProbeEndpoint` output. The host's `flake.lock` pins the Observatory Git revision, and Nix builds the agent package for the host architecture. [Nix flake references](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-flake.html)
+Use the host's NixOS system configuration to run the agent at boot, even before anyone logs in. The example assumes a 64-bit Raspberry Pi. [NixOS system configuration](https://nixos.org/manual/nixos/stable/)
+
+### Using `/etc/nixos/configuration.nix`
+
+Create `/etc/nixos/observatory-agent.nix` with the following contents. Set the Git URL and full commit SHA to a revision containing `nix/agent.nix`, and use your CDK `ProbeEndpoint` output as the endpoint. [Nix Git fetcher](https://nix.dev/manual/nix/stable/language/builtins.html#builtins-fetchGit)
 
 ```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    observatory.url = "git+https://git.example.com/you/observatory.git";
+let
+  observatory = builtins.fetchGit {
+    url = "https://git.example.com/you/observatory.git";
+    rev = "REPLACE_WITH_FULL_COMMIT_SHA";
   };
+in
+{
+  imports = [ "${observatory}/nix/agent.nix" ];
 
-  outputs = { nixpkgs, observatory, ... }: {
-    nixosConfigurations.pi = nixpkgs.lib.nixosSystem {
-      modules = [
-        ./configuration.nix
-        ({ pkgs, ... }:
-          let
-            agent = observatory.packages.${pkgs.stdenv.hostPlatform.system}.agent;
-          in {
-            systemd.services.observatory-agent = {
-              description = "Observatory satellite link probe";
-              wantedBy = [ "multi-user.target" ];
-              wants = [ "network-online.target" ];
-              after = [ "network-online.target" ];
-
-              serviceConfig = {
-                ExecStart =
-                  "${agent}/bin/observatory-agent --endpoint probe.monitor.example.com:8443 "
-                  + "--ca-file /etc/observatory/ca.pem --token-file %d/token "
-                  + "--state-dir /var/lib/observatory";
-                LoadCredential = "token:/etc/observatory/token";
-                DynamicUser = true;
-                StateDirectory = "observatory";
-                StateDirectoryMode = "0700";
-                Restart = "always";
-                RestartSec = "2s";
-              };
-            };
-          })
-      ];
-    };
+  services.observatory-agent = {
+    enable = true;
+    endpoint = "probe.monitor.example.com:8443";
   };
 }
 ```
+
+In `/etc/nixos/configuration.nix`, add `./observatory-agent.nix` to your existing `imports` list alongside the hardware and any other modules.
+
+```nix
+imports = [
+  ./hardware-configuration.nix
+  ./observatory-agent.nix
+];
+```
+
+### Install the credentials and start the service
 
 Copy `ca.pem` and `token` from the deployment credentials to a directory outside the host's configuration repo, then install them with these permissions. Systemd passes the root-only token to the agent as a service credential and creates `/var/lib/observatory` for pending reports. The reports survive service restarts and reboots. [systemd service credentials and directories](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 
@@ -148,15 +144,31 @@ sudo install -o root -g root -m 0644 /path/to/credentials/ca.pem /etc/observator
 sudo install -o root -g root -m 0600 /path/to/credentials/token /etc/observatory/token
 ```
 
-Run these commands from the host's NixOS config directory. Replace `pi` with your `nixosConfigurations` entry if it has a different name. The agent starts on switch and at boot. Route the host's egress through the satellite link.
+Rebuild to install and start the service. Route the host's egress through the satellite link.
 
 ```sh
-nix flake lock
-sudo nixos-rebuild switch --flake .#pi
+sudo nixos-rebuild switch
+systemctl status observatory-agent.service
 sudo journalctl -u observatory-agent.service -f
 ```
 
-To update the agent, run `nix flake update observatory` and repeat the rebuild.
+To update the agent when using `configuration.nix` directly, change the commit SHA in `observatory-agent.nix` and repeat the rebuild.
+
+### Hosts that already use a flake
+
+Add `observatory.url = "git+https://git.example.com/you/observatory.git";` to your host flake's `inputs`, and make `observatory` available in the `outputs` arguments. Add the following two entries to the existing host's `nixosSystem.modules` list.
+
+```nix
+observatory.nixosModules.agent
+{
+  services.observatory-agent = {
+    enable = true;
+    endpoint = "probe.monitor.example.com:8443";
+  };
+}
+```
+
+Install the credentials as described above. From the host's flake directory run `nix flake lock` and `sudo nixos-rebuild switch --flake .#pi`, using your host's configuration name in place of `pi`. To update later, run `nix flake update observatory` and rebuild. [Nix flake references](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-flake.html)
 
 ### Run the agent manually
 
